@@ -55,13 +55,41 @@ Exposes port **3389 (RDP)** or **22 (SSH)** via **ngrok TCP tunnel** — no publ
 | **Windows** | RDP | Remote Desktop → tcp://host:port | runneradmin / RunAdm@1234 |
 | **Ubuntu** | SSH | ssh vpsuser@host -p port | vpsuser / VpsUsr@1234 (sudo) |
 
-> **Windows tip:** If runneradmin fails, try .unneradmin or COMPUTERNAMEunneradmin (check logs)
+> **Windows tip:** If runneradmin fails, try .
+unneradmin or COMPUTERNAME
+unneradmin (check logs)
 
 ---
 
 ## 📋 Workflow Inputs
 
-
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      os_selection:
+        description: "Choose OS"
+        required: true
+        type: choice
+        default: "windows-2025"
+        options:
+          - "windows-2025"
+          - "windows-2022"
+          - "windows-11-arm"
+          - "ubuntu-26.04"
+          - "ubuntu-24.04"
+          - "ubuntu-22.04"
+      ngrok_token:
+        description: "Ngrok auth token"
+        required: true
+        type: string
+      keep_alive_hours:
+        description: "Keep-alive duration (hours)"
+        required: true
+        type: choice
+        default: "2"
+        options: ["1", "2", "3", "4", "5"]
+```
 
 ---
 
@@ -103,7 +131,21 @@ User created per run, added to sudo group, password auth enabled.
 
 ## 🛠️ What the Workflow Does
 
-
+```mermaid
+flowchart TD
+    A[Workflow Triggered] --> B[Download ngrok v3]
+    B --> C{OS Type?}
+    C -->|Windows| D[Enable RDP + Firewall]
+    C -->|Ubuntu| E[Install & Start SSH]
+    D --> F[Configure Users + Passwords]
+    E --> G[Create vpsuser + sudo]
+    F --> H[Verify User Setup]
+    G --> I[Start ngrok TCP Tunnel]
+    H --> I
+    I --> J[Poll ngrok API for Public URL]
+    J --> K[Output Tunnel URL + Credentials]
+    K --> L[Keep-Alive Loop]
+```
 
 ---
 
@@ -138,7 +180,9 @@ User created per run, added to sudo group, password auth enabled.
 | Issue | Fix |
 |-------|-----|
 | FAILED - no tunnel URL found | Check ngrok token validity; wait longer; re-run |
-| Authentication failed (Windows) | Use .unneradmin or COMPUTERNAMEunneradmin |
+| Authentication failed (Windows) | Use .
+unneradmin or COMPUTERNAME
+unneradmin |
 | Authentication failed (Ubuntu) | Use vpsuser with password VpsUsr@1234 |
 | Connection timeout | Wait 30–60s after URL appears; verify ngrok process running |
 | ARM64 app crashes | Use windows-2025 or windows-2022 for x64 apps |
