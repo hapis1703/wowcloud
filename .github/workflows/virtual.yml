@@ -1,4 +1,4 @@
-name: Virtual RDP
+name: Virtual Cloud
 
 on:
   workflow_dispatch:
@@ -12,6 +12,9 @@ on:
           - "windows-2025"
           - "windows-2022"
           - "windows-11-arm"
+          - "ubuntu-26.04"
+          - "ubuntu-24.04"
+          - "ubuntu-22.04"
       ngrok_token:
         description: "Ngrok auth token"
         required: true
@@ -34,12 +37,26 @@ jobs:
     timeout-minutes: 9999
 
     steps:
-      - name: Download ngrok v3
+      - name: Download ngrok (Windows x64)
+        if: contains(inputs.os_selection, 'windows') && !contains(inputs.os_selection, 'arm')
         run: |
           Invoke-WebRequest https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip -OutFile ngrok.zip
           Expand-Archive ngrok.zip -DestinationPath .
 
+      - name: Download ngrok (Windows ARM64)
+        if: contains(inputs.os_selection, 'arm')
+        run: |
+          Invoke-WebRequest https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-arm64.zip -OutFile ngrok.zip
+          Expand-Archive ngrok.zip -DestinationPath .
+
+      - name: Download ngrok (Linux amd64)
+        if: contains(inputs.os_selection, 'ubuntu')
+        run: |
+          curl -sSL -o ngrok.tgz https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-amd64.tgz
+          tar xzf ngrok.tgz
+
       - name: Configure RDP
+        if: contains(inputs.os_selection, 'windows')
         run: |
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
@@ -47,6 +64,7 @@ jobs:
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -name "SecurityLayer" -Value 1
 
       - name: Configure user
+        if: contains(inputs.os_selection, 'windows')
         run: |
           net user runneradmin "RunAdm@1234"
           net user runneradmin /active:yes
@@ -66,6 +84,7 @@ jobs:
           Remove-Item -Force "C:\Users\Public\Desktop\Epic Games Launcher.lnk" -ErrorAction SilentlyContinue
 
       - name: Verify user setup
+        if: contains(inputs.os_selection, 'windows')
         run: |
           Write-Host "=== User Verification ==="
           net user runneradmin
@@ -81,14 +100,37 @@ jobs:
             Write-Host "FAILED: $($_.Exception.Message)"
           }
 
-      - name: Create ngrok TCP tunnel
+      - name: Configure SSH (VPS)
+        if: contains(inputs.os_selection, 'ubuntu')
+        run: |
+          sudo apt-get update -y
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server
+          sudo useradd -m -s /bin/bash vpsuser
+          echo 'vpsuser:VpsUsr@1234' | sudo chpasswd
+          sudo usermod -aG sudo vpsuser
+          sudo ssh-keygen -A
+          sudo sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
+          sudo systemctl enable ssh
+          sudo systemctl restart ssh
+          sudo ss -tlnp | grep -E ':(22)\s' || sudo systemctl status ssh
+
+      - name: Create ngrok TCP tunnel (RDP :3389)
+        if: contains(inputs.os_selection, 'windows')
         run: |
           .\ngrok.exe authtoken "${{ github.event.inputs.ngrok_token }}"
           Start-Process -FilePath "$(Get-Location)\ngrok.exe" -ArgumentList "tcp 3389 --log-level debug" -WindowStyle Hidden
           Start-Sleep 15
 
+      - name: Create ngrok TCP tunnel (SSH :22)
+        if: contains(inputs.os_selection, 'ubuntu')
+        run: |
+          ./ngrok authtoken "${{ github.event.inputs.ngrok_token }}"
+          nohup ./ngrok tcp 22 --log-level debug > ngrok.log 2>&1 &
+          Start-Sleep 15
+
       - name: Get tunnel URL
         run: |
+          $isWindows = $env:RUNNER_OS -eq 'Windows'
           $url = $null
           for ($i = 0; $i -lt 20; $i++) {
             Start-Sleep 10
@@ -104,23 +146,39 @@ jobs:
           if ($url) {
             $hostPort = $url -replace 'tcp://', ''
             Write-Host "Tunnel URL: $url"
-            Write-Host "Connect in Remote Desktop: $hostPort"
             Write-Host ""
-            Write-Host "=== PRIMARY CREDENTIALS ==="
-            Write-Host "Username: runneradmin"
-            Write-Host "Password: RunAdm@1234"
-            Write-Host ""
-            Write-Host "=== BACKUP CREDENTIALS ==="
-            Write-Host "Username: rdpuser"
-            Write-Host "Password: RdpUsr@1234!"
-            Write-Host ""
-            Write-Host "=== IMPORTANT ==="
-            Write-Host "If 'runneradmin' fails, try: .\runneradmin or $env:COMPUTERNAME\runneradmin"
+            if ($isWindows) {
+              Write-Host "=== RDP (Windows) ==="
+              Write-Host "Connect in Remote Desktop: $hostPort"
+              Write-Host ""
+              Write-Host "=== PRIMARY CREDENTIALS ==="
+              Write-Host "Username: runneradmin"
+              Write-Host "Password: RunAdm@1234"
+              Write-Host ""
+              Write-Host "=== BACKUP CREDENTIALS ==="
+              Write-Host "Username: rdpuser"
+              Write-Host "Password: RdpUsr@1234!"
+              Write-Host ""
+              Write-Host "=== IMPORTANT ==="
+              Write-Host "If runneradmin fails, try: .\\runneradmin or $env:COMPUTERNAME\\runneradmin"
+            } else {
+              Write-Host "=== SSH / VPS (Ubuntu) ==="
+              Write-Host "Command:  ssh vpsuser@$hostPort"
+              Write-Host ""
+              Write-Host "=== CREDENTIALS ==="
+              Write-Host "Username: vpsuser"
+              Write-Host "Password: VpsUsr@1234"
+              Write-Host "sudo: yes (password: VpsUsr@1234)"
+            }
             Write-Host "Wait 30-60 seconds after this message before connecting"
           } else {
             Write-Host "FAILED - no tunnel URL found"
-            Write-Host "Check if ngrok is running:"
-            Get-Process ngrok -ErrorAction SilentlyContinue
+            if ($isWindows) {
+              Get-Process ngrok -ErrorAction SilentlyContinue
+            } else {
+              Get-Process -Name ngrok -ErrorAction SilentlyContinue
+              Get-Content ngrok.log -Tail 20 -ErrorAction SilentlyContinue
+            }
           }
 
       - name: Keep alive
