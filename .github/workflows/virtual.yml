@@ -1,0 +1,135 @@
+name: Virtual RDP
+
+on:
+  workflow_dispatch:
+    inputs:
+      os_selection:
+        description: "Choose OS"
+        required: true
+        type: choice
+        default: "windows-2025"
+        options:
+          - "windows-2025"
+          - "windows-2022"
+          - "windows-11-arm"
+      ngrok_token:
+        description: "Ngrok auth token"
+        required: true
+        type: string
+      keep_alive_hours:
+        description: "Keep-alive duration (hours)"
+        required: true
+        type: choice
+        default: "2"
+        options:
+          - "1"
+          - "2"
+          - "3"
+          - "4"
+          - "5"
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os_selection }}
+    timeout-minutes: 9999
+
+    steps:
+      - name: Download ngrok v3
+        run: |
+          Invoke-WebRequest https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip -OutFile ngrok.zip
+          Expand-Archive ngrok.zip -DestinationPath .
+
+      - name: Configure RDP
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -name "UserAuthentication" -Value 1
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -name "SecurityLayer" -Value 1
+
+      - name: Configure user
+        run: |
+          net user runneradmin "RunAdm@1234"
+          net user runneradmin /active:yes
+
+          net user rdpuser "RdpUsr@1234!" /add
+          net localgroup administrators rdpuser /add
+          net user rdpuser /active:yes
+
+          net user installer /delete 2>$null
+          diskperf -Y
+          sc config Audiosrv start= auto
+          sc start audiosrv
+          ICACLS C:\Windows\Temp /grant runneradmin:F
+          ICACLS C:\Windows\installer /grant runneradmin:F
+          REG ADD "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer" /V EnableAutoTray /T REG_DWORD /D 0 /F
+          REG ADD "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /f /v Wallpaper /t REG_SZ /d D:\a\wallpaper.bat
+          Remove-Item -Force "C:\Users\Public\Desktop\Epic Games Launcher.lnk" -ErrorAction SilentlyContinue
+
+      - name: Verify user setup
+        run: |
+          Write-Host "=== User Verification ==="
+          net user runneradmin
+          net user rdpuser
+          Write-Host "=== Administrators group ==="
+          net localgroup administrators
+          $securePwd = ConvertTo-SecureString "RunAdm@1234" -AsPlainText -Force
+          $cred = New-Object System.Management.Automation.PSCredential("runneradmin", $securePwd)
+          try {
+            Start-Process cmd.exe -Credential $cred -ArgumentList "/c echo Password works" -WindowStyle Hidden -ErrorAction Stop
+            Write-Host "SUCCESS: runneradmin password verified"
+          } catch {
+            Write-Host "FAILED: $($_.Exception.Message)"
+          }
+
+      - name: Create ngrok TCP tunnel
+        run: |
+          .\ngrok.exe authtoken "${{ github.event.inputs.ngrok_token }}"
+          Start-Process -FilePath "$(Get-Location)\ngrok.exe" -ArgumentList "tcp 3389 --log-level debug" -WindowStyle Hidden
+          Start-Sleep 15
+
+      - name: Get tunnel URL
+        run: |
+          $url = $null
+          for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep 10
+            try {
+              $response = Invoke-WebRequest -Uri "http://localhost:4040/api/tunnels" -UseBasicParsing -ErrorAction Stop
+              $tunnels = $response.Content | ConvertFrom-Json
+              if ($tunnels.tunnels.Count -gt 0) {
+                $url = $tunnels.tunnels[0].public_url
+                break
+              }
+            } catch { }
+          }
+          if ($url) {
+            $hostPort = $url -replace 'tcp://', ''
+            Write-Host "Tunnel URL: $url"
+            Write-Host "Connect in Remote Desktop: $hostPort"
+            Write-Host ""
+            Write-Host "=== PRIMARY CREDENTIALS ==="
+            Write-Host "Username: runneradmin"
+            Write-Host "Password: RunAdm@1234"
+            Write-Host ""
+            Write-Host "=== BACKUP CREDENTIALS ==="
+            Write-Host "Username: rdpuser"
+            Write-Host "Password: RdpUsr@1234!"
+            Write-Host ""
+            Write-Host "=== IMPORTANT ==="
+            Write-Host "If 'runneradmin' fails, try: .\runneradmin or $env:COMPUTERNAME\runneradmin"
+            Write-Host "Wait 30-60 seconds after this message before connecting"
+          } else {
+            Write-Host "FAILED - no tunnel URL found"
+            Write-Host "Check if ngrok is running:"
+            Get-Process ngrok -ErrorAction SilentlyContinue
+          }
+
+      - name: Keep alive
+        run: |
+          $hours = ${{ github.event.inputs.keep_alive_hours }}
+          $i = $hours * 60
+          Write-Host "Keep-alive set to $hours hour(s) = $i minutes"
+          do {
+            Write-Host "Alive: $i minutes remaining"
+            Sleep 60
+            $i--
+          } while ($i -gt 0)
