@@ -126,11 +126,12 @@ jobs:
         run: |
           ./ngrok authtoken "${{ github.event.inputs.ngrok_token }}"
           nohup ./ngrok tcp 22 --log-level debug > ngrok.log 2>&1 &
-          Start-Sleep 15
+          sleep 15
 
-      - name: Get tunnel URL
+      - name: Get tunnel URL (Windows)
+        if: contains(inputs.os_selection, 'windows')
+        shell: pwsh
         run: |
-          $isWindows = $env:RUNNER_OS -eq 'Windows'
           $url = $null
           for ($i = 0; $i -lt 20; $i++) {
             Start-Sleep 10
@@ -147,41 +148,60 @@ jobs:
             $hostPort = $url -replace 'tcp://', ''
             Write-Host "Tunnel URL: $url"
             Write-Host ""
-            if ($isWindows) {
-              Write-Host "=== RDP (Windows) ==="
-              Write-Host "Connect in Remote Desktop: $hostPort"
-              Write-Host ""
-              Write-Host "=== PRIMARY CREDENTIALS ==="
-              Write-Host "Username: runneradmin"
-              Write-Host "Password: RunAdm@1234"
-              Write-Host ""
-              Write-Host "=== BACKUP CREDENTIALS ==="
-              Write-Host "Username: rdpuser"
-              Write-Host "Password: RdpUsr@1234!"
-              Write-Host ""
-              Write-Host "=== IMPORTANT ==="
-              Write-Host "If runneradmin fails, try: .\\runneradmin or $env:COMPUTERNAME\\runneradmin"
-            } else {
-              Write-Host "=== SSH / VPS (Ubuntu) ==="
-              Write-Host "Command:  ssh vpsuser@$hostPort"
-              Write-Host ""
-              Write-Host "=== CREDENTIALS ==="
-              Write-Host "Username: vpsuser"
-              Write-Host "Password: VpsUsr@1234"
-              Write-Host "sudo: yes (password: VpsUsr@1234)"
-            }
+            Write-Host "=== RDP (Windows) ==="
+            Write-Host "Connect in Remote Desktop: $hostPort"
+            Write-Host ""
+            Write-Host "=== PRIMARY CREDENTIALS ==="
+            Write-Host "Username: runneradmin"
+            Write-Host "Password: RunAdm@1234"
+            Write-Host ""
+            Write-Host "=== BACKUP CREDENTIALS ==="
+            Write-Host "Username: rdpuser"
+            Write-Host "Password: RdpUsr@1234!"
+            Write-Host ""
+            Write-Host "=== IMPORTANT ==="
+            Write-Host "If runneradmin fails, try: .\runneradmin or $env:COMPUTERNAME\runneradmin"
             Write-Host "Wait 30-60 seconds after this message before connecting"
           } else {
             Write-Host "FAILED - no tunnel URL found"
-            if ($isWindows) {
-              Get-Process ngrok -ErrorAction SilentlyContinue
-            } else {
-              Get-Process -Name ngrok -ErrorAction SilentlyContinue
-              Get-Content ngrok.log -Tail 20 -ErrorAction SilentlyContinue
-            }
+            Get-Process ngrok -ErrorAction SilentlyContinue
           }
 
-      - name: Keep alive
+      - name: Get tunnel URL (Ubuntu)
+        if: contains(inputs.os_selection, 'ubuntu')
+        shell: bash
+        run: |
+          url=""
+          for i in {1..20}; do
+            sleep 10
+            if response=$(curl -s http://localhost:4040/api/tunnels 2>/dev/null); then
+              url=$(echo "$response" | grep -o '"public_url":"tcp://[^"]*"' | head -1 | cut -d'"' -f4)
+              if [ -n "$url" ]; then
+                break
+              fi
+            fi
+          done
+          if [ -n "$url" ]; then
+            hostPort=$(echo "$url" | sed 's|tcp://||')
+            echo "Tunnel URL: $url"
+            echo ""
+            echo "=== SSH / VPS (Ubuntu) ==="
+            echo "Command:  ssh vpsuser@$hostPort"
+            echo ""
+            echo "=== CREDENTIALS ==="
+            echo "Username: vpsuser"
+            echo "Password: VpsUsr@1234"
+            echo "sudo: yes (password: VpsUsr@1234)"
+            echo "Wait 30-60 seconds after this message before connecting"
+          else
+            echo "FAILED - no tunnel URL found"
+            pgrep ngrok || true
+            tail -20 ngrok.log 2>/dev/null || true
+          fi
+
+      - name: Keep alive (Windows)
+        if: contains(inputs.os_selection, 'windows')
+        shell: pwsh
         run: |
           $hours = ${{ github.event.inputs.keep_alive_hours }}
           $i = $hours * 60
@@ -191,3 +211,16 @@ jobs:
             Sleep 60
             $i--
           } while ($i -gt 0)
+
+      - name: Keep alive (Ubuntu)
+        if: contains(inputs.os_selection, 'ubuntu')
+        shell: bash
+        run: |
+          hours=${{ github.event.inputs.keep_alive_hours }}
+          i=$((hours * 60))
+          echo "Keep-alive set to $hours hour(s) = $i minutes"
+          while [ $i -gt 0 ]; do
+            echo "Alive: $i minutes remaining"
+            sleep 60
+            i=$((i - 1))
+          done
